@@ -1,7 +1,7 @@
 # juiz_examples_python
 
 ロボット・IoT 向けミドルウェア [juiz](https://github.com/OpenJUIZ/juiz) の Python 版サンプル集です。
-`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.5.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
+`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.6.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
 
 Rust 版のサンプルは [juiz_examples_rust](https://github.com/OpenJUIZ/juiz_examples_rust) にあります。
 
@@ -36,7 +36,7 @@ juiz --help
 <details>
 <summary>cargo でインストールした juiz を使う場合</summary>
 
-Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.5.0` だけを入れます。
+Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.6.0` だけを入れます。
 この `juiz` はビルド時に見つけた Python (`python3`) を組み込むので、venv も同じ Python で作ってください (Ubuntu なら `sudo apt install python3-dev python3-venv` も必要です)。
 pip の `juiz` は CI でビルドされたものなので、手元でビルドした Rust プラグインは読み込めません (Rust のコンパイラと juiz_sdk の版がそろっていることを起動時に確かめるため)。
 
@@ -545,6 +545,43 @@ juiz container list --long
 
 地図の System を止めると、ロボットの System は `timeout` (3 秒) の後に写しを消し、`transform list --long` が `(remote: lost)` になります。`map` を基準に読むと「つながらない」エラーになりますが、`odom` を基準にした読み書きはそのまま続けられます。地図の System を起動し直すと、自動で写しが戻ります。
 管理画面 (`http://127.0.0.1:8001/ui`) の「変換木」では、写しが破線と「写し」の印で表示されます。
+
+### 条件付きデータフロー: 走った距離ごとに自己位置を直す
+
+**juiz 0.6.0 から**使えます。オドメトリで走った距離を積算し、1 m 走るたびに自己位置を直します (`component/relocalization_python.py`)。
+本物のセンサの代わりに、ファイルの中の模擬的な世界 (本当の位置) を使います。推定位置には向きの誤差が乗るので、走るほどずれていき、それを直します。
+
+```text
+integrate0 (odometry0 の ContainerProcess、10 Hz) -> Pose2D?
+    1 m 走った周期だけ、今の推定位置 (hint) を返す。ほかの周期は値なし
+  --apply--> relocalize0 の引数 hint
+relocalize0 (2 Hz、run_on: updated) -> Pose2D
+    hint が届いた周期だけ動き、本当の位置を返す (衛星測位やカメラの代わり)
+  --apply--> integrate0 の引数 correction (次の周期で推定位置を直す)
+```
+
+使っている仕組みは 3 つです。
+
+- **apply 接続** (`connection_type: Apply`): 上流の出力を下流の引数に入れるだけで、下流は実行しません。integrate0 の EC は relocalize0 の処理を待ちません。
+- **値なし**: `odometry_python_integrate` は戻り値を `Pose2D | None` と注釈して、1 m に届かない周期は `None` を返します。 値なしの周期は、apply の先に何も送られません。
+- **`run_on: updated`**: relocalize0 は 2 Hz の周期のうち、新しい hint が届いた周期だけ動きます。
+
+```sh
+juiz idl -g python -o gen types/geometry.jidl   # 型を作る (データ型のサンプルと同じ)
+juiz -f relocalization.conf -d
+```
+
+```text
+odometry_python: hint (0.96, 0.23)
+relocalize_python: hint (0.96, 0.23) -> (0.98, 0.19)
+odometry_python: corrected (1.01, 0.26) -> (0.98, 0.19)
+odometry_python: hint (1.74, 0.74)
+relocalize_python: hint (1.74, 0.74) -> (1.80, 0.74)
+odometry_python: corrected (1.77, 0.78) -> (1.80, 0.74)
+```
+
+apply で入れた値は、次の値が来るまで引数に残ります。サンプルは前に使った補正を覚えておき、同じ補正を 2 度使わないようにしています。
+詳しくは公式サイトの [条件付きデータフロー](https://openjuiz.github.io/ja/guides/conditional-dataflow/) を見てください。
 
 ### アプリを .juizapp で配る
 
