@@ -193,6 +193,10 @@ CASES = [
     # 条件付きデータフロー (juiz 0.6.0 から)。1 m 走るごとに hint が relocalize0 へ apply され、
     # relocalize0 (run_on: updated) の結果が integrate0 の correction へ apply されて推定位置が直る
     ("relocalization.conf", [], ["odometry_python: hint", "relocalize_python: hint", "odometry_python: corrected"]),
+    # 接続の case (juiz 0.7.0 から)。patrol0 の結果 (union { null, Relocalize, Hold }) の枝ごとに、
+    # Relocalize は relocalize0、Hold は hold0 だけが動く
+    ("navigation_action.conf", [], ["patrol_python: relocalize", "relocalize_action_python: hint",
+                                    "patrol_python: blocked", "hold_action_python: obstacle ahead"]),
 ]
 
 # 型の合わない接続 (Twist2D を Pose2D の引数へ) を書いた設定ファイル。juiz は起動せずにエラーで終わる
@@ -270,9 +274,11 @@ def wait_for_output(path: str, expected: str, timeout: float) -> bool:
 
 
 def generate_python_types(juiz: str) -> bool:
-    """README の手順どおり、データ型のサンプルの Python の型を gen/ に作る。"""
-    print("--- juiz idl -g python -o gen types/geometry.jidl", flush=True)
-    result = subprocess.run([juiz, "idl", "-g", "python", "-o", "gen", "types/geometry.jidl"], cwd=ROOT,
+    """README の手順どおり、データ型のサンプル (geometry) と接続の case のサンプル (navigation) の
+    Python の型を gen/ に作る。"""
+    print("--- juiz idl -g python -o gen types/geometry.jidl types/navigation.jidl", flush=True)
+    result = subprocess.run([juiz, "idl", "-g", "python", "-o", "gen", "types/geometry.jidl",
+                             "types/navigation.jidl"], cwd=ROOT,
                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     if result.returncode != 0:
         print(f"NG: juiz idl が失敗しました\n{result.stdout}{result.stderr}", file=sys.stderr)
