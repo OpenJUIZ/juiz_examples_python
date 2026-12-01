@@ -1,7 +1,7 @@
 # juiz_examples_python
 
 ロボット・IoT 向けミドルウェア [juiz](https://github.com/OpenJUIZ/juiz) の Python 版サンプル集です。
-`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.6.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
+`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.7.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
 
 Rust 版のサンプルは [juiz_examples_rust](https://github.com/OpenJUIZ/juiz_examples_rust) にあります。
 
@@ -36,7 +36,7 @@ juiz --help
 <details>
 <summary>cargo でインストールした juiz を使う場合</summary>
 
-Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.6.0` だけを入れます。
+Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.7.0` だけを入れます。
 この `juiz` はビルド時に見つけた Python (`python3`) を組み込むので、venv も同じ Python で作ってください (Ubuntu なら `sudo apt install python3-dev python3-venv` も必要です)。
 pip の `juiz` は CI でビルドされたものなので、手元でビルドした Rust プラグインは読み込めません (Rust のコンパイラと juiz_sdk の版がそろっていることを起動時に確かめるため)。
 
@@ -581,6 +581,57 @@ odometry_python: corrected (1.77, 0.78) -> (1.80, 0.74)
 ```
 
 apply で入れた値は、次の値が来るまで引数に残ります。サンプルは前に使った補正を覚えておき、同じ補正を 2 度使わないようにしています。
+詳しくは公式サイトの [条件付きデータフロー](https://openjuiz.github.io/ja/guides/conditional-dataflow/) を見てください。
+
+### 接続の case: 結果の種類ごとに流し先を分ける
+
+**juiz 0.7.0 から**使えます。巡回するロボットが「次にすること」を返し、接続がその種類を見て流し先を選びます (`component/navigation_action_python.py`)。
+
+結果の型は [types/navigation.jidl](types/navigation.jidl) のレコードの union です。
+
+```text
+record Relocalize { examples.geometry.Pose2D hint; }
+record Hold { string reason = ""; }
+union Action { null, Relocalize, Hold };
+```
+
+Python では `Action = Relocalize | Hold` が生成され、null を含むので戻り値は `Action | None` と注釈します。返すときは `Relocalize(...)` や `Hold(...)` をそのまま返します。
+
+```text
+patrol0 (robot0 の ContainerProcess、10 Hz) -> Action | None
+    1 m 走るごとに Relocalize、模擬的な障害物が前にいる周期は Hold、ほかの周期は None (値なし)
+  --push, case: examples.navigation.Relocalize--> relocalize0 の引数 hint  (Relocalize のときだけ動く)
+  --push, case: examples.navigation.Hold      --> hold0 の引数 hold        (Hold のときだけ動く)
+```
+
+- Process は**どの種類の結果か**を値で返すだけで、どこを動かすかは接続の `case` (枝のレコードの完全名) が決めます。1 つの出口から `case` の違う接続を並べると、パターンマッチになります。
+- `case` の先には、包みを外した中身 (`Relocalize` や `Hold` のレコード) が届きます。受け手の引数は union ではなくレコードにします。
+- 枝が合わない周期と None の周期は、その接続にとって値なしです。push は送らず、下流も実行しません。
+
+```yaml
+connections:
+  - connection_type: Push
+    source: { name: patrol0, type_name: patrol_python_step, container_name: robot0 }
+    destination: { name: relocalize0, type_name: relocalize_action_python }
+    arg_name: hint
+    case: examples.navigation.Relocalize
+```
+
+```sh
+juiz idl -g python -o gen types/navigation.jidl   # 型を作る (types/geometry.jidl の型も作られる)
+juiz -f navigation_action.conf -d
+```
+
+```text
+patrol_python: relocalize at (0.98, 0.19)
+relocalize_action_python: hint (0.98, 0.19)
+patrol_python: blocked at step 30
+hold_action_python: obstacle ahead (step 30)
+patrol_python: relocalize at (1.80, 0.74)
+relocalize_action_python: hint (1.80, 0.74)
+```
+
+CLI で作るときは `juiz connection create ... --case examples.navigation.Hold` です。
 詳しくは公式サイトの [条件付きデータフロー](https://openjuiz.github.io/ja/guides/conditional-dataflow/) を見てください。
 
 ### アプリを .juizapp で配る
