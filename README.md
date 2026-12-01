@@ -1,7 +1,7 @@
 # juiz_examples_python
 
 ロボット・IoT 向けミドルウェア [juiz](https://github.com/OpenJUIZ/juiz) の Python 版サンプル集です。
-`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.7.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
+`juiz` コマンドと Python 用パッケージは PyPI の [juiz-cli](https://pypi.org/project/juiz-cli/) 0.8.0 に入っているので、`pip install` だけで試せます。Rust や juiz のソースは要りません。
 
 Rust 版のサンプルは [juiz_examples_rust](https://github.com/OpenJUIZ/juiz_examples_rust) にあります。
 
@@ -36,7 +36,7 @@ juiz --help
 <details>
 <summary>cargo でインストールした juiz を使う場合</summary>
 
-Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.7.0` だけを入れます。
+Rust のサンプルも同じ `juiz` で動かしたい場合は、`cargo install juiz_app` で入れた `juiz` を使い、Python 側は `pip install pyjuiz==0.8.0` だけを入れます。
 この `juiz` はビルド時に見つけた Python (`python3`) を組み込むので、venv も同じ Python で作ってください (Ubuntu なら `sudo apt install python3-dev python3-venv` も必要です)。
 pip の `juiz` は CI でビルドされたものなので、手元でビルドした Rust プラグインは読み込めません (Rust のコンパイラと juiz_sdk の版がそろっていることを起動時に確かめるため)。
 
@@ -633,6 +633,74 @@ relocalize_action_python: hint (1.80, 0.74)
 
 CLI で作るときは `juiz connection create ... --case examples.navigation.Hold` です。
 詳しくは公式サイトの [条件付きデータフロー](https://openjuiz.github.io/ja/guides/conditional-dataflow/) を見てください。
+
+### Composite の match: 結果の種類ごとに次に呼ぶ子を選ぶ
+
+**juiz 0.8.0 から**使えます。上の `navigation_action.conf` の接続の `case` を、1 つの Composite の中の分岐にした版です (`navigation_match.conf`)。Process のコードは同じものを使います。
+
+```text
+patrol_dispatch_python(cc{robot}, twist, dt, interval) -> str | None
+  match on patrol_python_step(cc.robot)          -> Action? (= union { null, Relocalize, Hold })
+    case Relocalize as r: relocalize_action_python(hint = r)
+    case Hold as h:       hold_action_python(hold = h)
+    (null の枝は書いていない → この周期の結果は null)
+```
+
+- `on` の子の結果 (レコードの union) の枝を見て、当てはまる `case` の `then` だけを評価します。選ばなかった枝の子は呼びません。
+- `as` で包みを外した中身 (レコード) に名前を付け、`then` の中の引数に `{ ref: <名前> }` で渡します。
+- 書いていない枝 (ここでは null) のときは、Composite の結果が null になります。そのため結果の型は省略可能 (`string?`) になり、外側の接続から見ると値なしです。
+- 接続の `case` と違って、枝を選んで子を呼ぶところまでが 1 回の call (EC の 1 周期) の中で済みます。子の Process のインスタンスも接続も作りません。
+
+```yaml
+composites:
+  - type_name: patrol_dispatch_python
+    containers:
+      robot: patrol_python
+    body:
+      match:
+        on: { process: patrol_python_step, container: robot }
+        cases:
+          - case: examples.navigation.Relocalize
+            as: r
+            then:
+              process: relocalize_action_python
+              args:
+                hint: { ref: r }
+          - case: examples.navigation.Hold
+            as: h
+            then:
+              process: hold_action_python
+              args:
+                hold: { ref: h }
+```
+
+```sh
+juiz idl -g python -o gen types/navigation.jidl   # 型を作る (済んでいれば不要)
+juiz -f navigation_match.conf -d
+```
+
+```text
+patrol_python: relocalize at (0.98, 0.19)
+relocalize_action_python: hint (0.98, 0.19)
+patrol_python: blocked at step 30
+hold_action_python: obstacle ahead (step 30)
+```
+
+`juiz container-process list --long` には式の木が出ます。
+
+```text
+    match
+    ├─ on: patrol_python_step [robot: patrol_python]
+    │  ├─ dt = $dt
+    │  ├─ interval = $interval
+    │  └─ twist = $twist
+    ├─ case Relocalize as r: relocalize_action_python
+    │  └─ hint = &r
+    └─ case Hold as h: hold_action_python
+       └─ hold = &h
+```
+
+詳しくは公式サイトの [Composition](https://openjuiz.github.io/ja/guides/composition/#match-結果の種類ごとに子を選ぶ) を見てください。
 
 ### アプリを .juizapp で配る
 
